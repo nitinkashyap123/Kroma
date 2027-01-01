@@ -1,0 +1,96 @@
+name: Build Android APK & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build & Publish Kroma APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x android/gradlew
+
+      - name: Build Android APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare & verify APK
+        id: apk
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if [ -z "$TAG" ] || [ "$TAG" = "main" ]; then
+            TAG="v1.0.0"
+          fi
+          APK_NAME="Kroma-${TAG}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          ls -lh "$APK_NAME"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kroma-android-apk
+          path: ${{ steps.apk.outputs.apk_name }}
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.apk.outputs.tag }}
+          name: "Kroma ${{ steps.apk.outputs.tag }} (Android APK)"
+          body: |
+            ## Kroma ${{ steps.apk.outputs.tag }} — Offline Creative Studio for Android
+
+            Download and install **`${{ steps.apk.outputs.apk_name }}`** directly on your Android device (enable *Install unknown apps* if prompted).
+
+            ### Included Offline Capabilities
+            - **Photo Studio (30 offline features):** import/overlays, crop, resize, rotate, flip, brightness, contrast, saturation, hue, exposure, highlights, shadows, colour adjustments, 16 filters, text editor/formatting/styling, layers, opacity, blend modes, shape & brush layer masking, selective area masks, multi-object transform, vectors, groups, custom presets, personal asset library, local project save/reopen, and PNG/JPEG/WebP export.
+            - **Video Lab (10 local features):** import or generate demo clip, merge, trim, speed control, cropping, video collage layouts, filters, timed text overlays, compression settings, and local WebM export.
+            - **Desktop / Utility Hub (6 offline tools):** voice transcription & SRT export, local prompt enhancer, smart pixel suggestions, local file manager, automatic local saving, and screen recording *(browser/WebView support varies by Android version)*.
+            - **Extras:** freehand drawing, live RGB histogram, before/after compare slider, color palette extractor, watermark studio, batch ZIP exporter, gradient generator, `Ctrl+K` command palette, and 4 studio themes.
+            - **Honest Offline Matrix:** clearly marks the 15 internet-dependent cloud AI features so you always know what works offline.
+
+            *Note: This APK is signed for direct sideloading and works offline without an account or cloud upload.*
+          files: ${{ steps.apk.outputs.apk_name }}
+          draft: false
+          prerelease: false
