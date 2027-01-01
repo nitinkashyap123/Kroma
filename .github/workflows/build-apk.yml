@@ -1,4 +1,4 @@
-name: Build Android APK & Release
+name: Build Native Kotlin APK & Release
 
 on:
   push:
@@ -7,70 +7,56 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.0)'
+        description: 'Release tag (e.g. v2.0.0)'
         required: false
-        default: 'v1.0.0'
+        default: 'v2.0.0'
 
 permissions:
   contents: write
 
 jobs:
-  build-apk:
-    name: Build & Publish Kroma APK
+  build-android:
+    name: Build Native Kotlin Kroma APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-
-      - name: Setup Java 21
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: '17'
 
       - name: Setup Android SDK (API 35)
         run: |
-          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || yes | /usr/local/lib/android/sdk/cmdline-tools/16.0/bin/sdkmanager --licenses > /dev/null 2>&1 || true
-          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
-          if [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
-            "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
-          else
-            /usr/local/lib/android/sdk/cmdline-tools/16.0/bin/sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
-          fi
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKM="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKM" ] || SDKM="$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build web app
-        run: npm run build
-
-      - name: Sync Capacitor Android project
-        run: npx cap sync android
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Make Gradle wrapper executable
-        run: chmod +x android/gradlew
+        run: chmod +x gradlew
 
       - name: Build Android APK
-        working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Prepare & verify APK
+      - name: Prepare APK artifact
         id: apk
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           if [ -z "$TAG" ] || [ "$TAG" = "main" ]; then
-            TAG="v1.0.0"
+            TAG="v2.0.0"
           fi
           APK_NAME="Kroma-${TAG}.apk"
-          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
           ls -lh "$APK_NAME"
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -78,27 +64,29 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kroma-android-apk
+          name: kroma-native-apk
           path: ${{ steps.apk.outputs.apk_name }}
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.apk.outputs.tag }}
-          name: "Kroma ${{ steps.apk.outputs.tag }} (Android APK)"
+          name: "Kroma ${{ steps.apk.outputs.tag }} — Native Kotlin Android APK"
           body: |
-            ## Kroma ${{ steps.apk.outputs.tag }} — Offline Creative Studio for Android
+            ## Kroma ${{ steps.apk.outputs.tag }} — Native Kotlin + Jetpack Compose Photo & Video Studio
 
-            Download and install **`${{ steps.apk.outputs.apk_name }}`** directly on your Android device (enable *Install unknown apps* if prompted).
+            **100% Native Android app** (rebuilt from scratch in **Kotlin**, **Jetpack Compose**, **ML Kit Selfie Segmentation**, and **AndroidX Media3** — zero WebView, zero desktop UI!).
 
-            ### Included Offline Capabilities
-            - **Photo Studio (30 offline features):** import/overlays, crop, resize, rotate, flip, brightness, contrast, saturation, hue, exposure, highlights, shadows, colour adjustments, 16 filters, text editor/formatting/styling, layers, opacity, blend modes, shape & brush layer masking, selective area masks, multi-object transform, vectors, groups, custom presets, personal asset library, local project save/reopen, and PNG/JPEG/WebP export.
-            - **Video Lab (10 local features):** import or generate demo clip, merge, trim, speed control, cropping, video collage layouts, filters, timed text overlays, compression settings, and local WebM export.
-            - **Desktop / Utility Hub (6 offline tools):** voice transcription & SRT export, local prompt enhancer, smart pixel suggestions, local file manager, automatic local saving, and screen recording *(browser/WebView support varies by Android version)*.
-            - **Extras:** freehand drawing, live RGB histogram, before/after compare slider, color palette extractor, watermark studio, batch ZIP exporter, gradient generator, `Ctrl+K` command palette, and 4 studio themes.
-            - **Honest Offline Matrix:** clearly marks the 15 internet-dependent cloud AI features so you always know what works offline.
+            ### Download & Install
+            Download **`${{ steps.apk.outputs.apk_name }}`** below and install directly on Android 7.0+ (API 24+).
 
-            *Note: This APK is signed for direct sideloading and works offline without an account or cloud upload.*
+            ### Features Built In
+            - **Fresh Mobile-First Home Screen** — Clean stacked pill cards (*Edit a Photo*, *Edit a Video*, *Make a Collage*, *Backgrounds*, *Apply Effects*, *Retouch*) with a fresh **Coral → Tangerine → Amber → Mint → Sky → Periwinkle** palette + Recent Projects.
+            - **AI Background Remover (Offline!)** — One-tap on-device person cutout powered by bundled **ML Kit Selfie Segmentation**, plus **Magic Color Eraser** (tap any background color to remove with tolerance slider), **Manual Erase/Restore Brush**, and **Background Replacer** (transparent PNG, solid colors, gradients, bokeh blur, or custom gallery image).
+            - **Full Native Photo Editor** — Crop (Freeform + 7 aspect ratios), Resize, Rotate (`±90°` & angle), Flip (H/V), 15+ real-time pixel adjustments (Brightness, Contrast, Exposure, Highlights, Shadows, Saturation, Vibrance, Hue, Warmth, Tint, Sharpen, Blur, Fade, Grain, Vignette), 16 FX Filters with intensity slider, Multi-layer Text with drag/pinch/rotate/color/stroke/pill bg, Shapes & Stickers, Freehand Brush/Neon/Highlighter/Eraser, Layer Manager (opacity, visibility, reorder, delete), Before/After compare, Undo/Redo, and save directly to Gallery as PNG/JPEG/WebP!
+            - **Retouch Studio** — One-tap Portrait Soften, Glow, Detail Sharpen, Warm Skin, Highlight Whiten, plus interactive **Touch Smooth & Blemish Brush**.
+            - **Collage Maker** — Pick 2–6 photos, 6 responsive grid layouts, spacing, corner radius, background colors/gradients, aspect ratios, and save straight to Gallery.
+            - **Local Video Editor (Media3 Transformer)** — Native playback, Trim (Start/End sliders), Speed (`0.5×`–`2×`), Aspect Crop, Color Filters, Text Overlay, and real hardware-accelerated local **MP4 export** to `Movies/Kroma`!
           files: ${{ steps.apk.outputs.apk_name }}
           draft: false
           prerelease: false
