@@ -106,6 +106,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kroma.studio.data.MediaStorage
+import com.kroma.studio.data.PicsartApiClient
 import com.kroma.studio.engine.BackgroundRemover
 import com.kroma.studio.engine.BitmapEditor
 import com.kroma.studio.model.BUILT_IN_FILTERS
@@ -245,9 +246,12 @@ fun PhotoEditorScreen(
 
     fun pushUndo(snapshot: Bitmap) {
         undoStack.add(snapshot)
-        if (undoStack.size > 14) undoStack.removeAt(0)
+        // Keep max 6 full-res undo snapshots to avoid OOM on mid-range Android devices
+        if (undoStack.size > 6) undoStack.removeAt(0)
         redoStack.clear()
     }
+
+    var isRetouchBusy by remember { mutableStateOf(false) }
 
     // Generate small filter preview thumbnails once per baseBitmap
     LaunchedEffect(baseBitmap) {
@@ -533,17 +537,23 @@ fun PhotoEditorScreen(
                                 onDragEnd = {},
                                 onDrag = { change, _ ->
                                     change.consume()
+                                    if (isRetouchBusy) return@detectDragGestures
                                     val pt = mapTouchToImageNorm(change.position, baseBitmap.width, baseBitmap.height)
                                         ?: return@detectDragGestures
+                                    isRetouchBusy = true
                                     scope.launch {
-                                        baseBitmap = BitmapEditor.applyRetouchBrush(
-                                            src = baseBitmap,
-                                            normX = pt.first,
-                                            normY = pt.second,
-                                            radiusNorm = 0.085f / canvasZoom,
-                                            softenStrength = if (retouchMode == "smooth") retouchStrength else 0.25f,
-                                            brighten = if (retouchMode == "brighten") 28f * retouchStrength else 0f
-                                        )
+                                        try {
+                                            baseBitmap = BitmapEditor.applyRetouchBrush(
+                                                src = baseBitmap,
+                                                normX = pt.first,
+                                                normY = pt.second,
+                                                radiusNorm = 0.085f / canvasZoom,
+                                                softenStrength = if (retouchMode == "smooth") retouchStrength else 0.25f,
+                                                brighten = if (retouchMode == "brighten") 28f * retouchStrength else 0f
+                                            )
+                                        } finally {
+                                            isRetouchBusy = false
+                                        }
                                     }
                                 }
                             )
@@ -805,6 +815,51 @@ fun PhotoEditorScreen(
                                     }
                                 }
                             }
+                            if (PicsartApiClient.hasApiKey(context)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val key = PicsartApiClient.getApiKey(context)
+                                            busyMessage = "Picsart AI Upscaling 2×..."
+                                            scope.launch {
+                                                val res = PicsartApiClient.upscale(key, baseBitmap, 2)
+                                                busyMessage = null
+                                                res.onSuccess { bmp ->
+                                                    pushUndo(baseBitmap)
+                                                    baseBitmap = bmp
+                                                    Toast.makeText(context, "Upscaled to ${bmp.width}×${bmp.height}!", Toast.LENGTH_SHORT).show()
+                                                }.onFailure { Toast.makeText(context, it.message ?: "Upscale error", Toast.LENGTH_LONG).show() }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).height(34.dp),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text("AI Upscale 2×", color = KromaColors.CardEffects, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val key = PicsartApiClient.getApiKey(context)
+                                            busyMessage = "Picsart Face Enhancing..."
+                                            scope.launch {
+                                                val res = PicsartApiClient.enhanceFace(key, baseBitmap)
+                                                busyMessage = null
+                                                res.onSuccess { bmp ->
+                                                    pushUndo(baseBitmap)
+                                                    baseBitmap = bmp
+                                                    Toast.makeText(context, "Face enhanced!", Toast.LENGTH_SHORT).show()
+                                                }.onFailure { Toast.makeText(context, it.message ?: "Enhance error", Toast.LENGTH_LONG).show() }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).height(34.dp),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text("Face Enhance", color = KromaColors.CardRetouch, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -975,6 +1030,26 @@ fun PhotoEditorScreen(
                             }
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (PicsartApiClient.hasApiKey(context)) {
+                                item {
+                                    FilterChipBox("Picsart Cloud BG", false) {
+                                        val key = PicsartApiClient.getApiKey(context)
+                                        busyMessage = "Picsart API Removing BG..."
+                                        scope.launch {
+                                            val res = PicsartApiClient.removeBackground(key, baseBitmap)
+                                            busyMessage = null
+                                            res.onSuccess { bmp ->
+                                                pushUndo(baseBitmap)
+                                                baseBitmap = bmp
+                                                bgMode = BgMode.TRANSPARENT
+                                                Toast.makeText(context, "Picsart Cloud Cutout done!", Toast.LENGTH_SHORT).show()
+                                            }.onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "API error", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             item { FilterChipBox("Magic Tap", cutoutTool == "wand") { cutoutTool = "wand" } }
                             item { FilterChipBox("Color All", cutoutTool == "wand-global") { cutoutTool = "wand-global" } }
                             item { FilterChipBox("Erase Brush", cutoutTool == "erase") { cutoutTool = "erase" } }

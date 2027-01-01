@@ -11,12 +11,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kroma.studio.data.AppUpdateInfo
 import com.kroma.studio.data.MediaStorage
+import com.kroma.studio.data.PicsartApiClient
 import com.kroma.studio.data.UpdateChecker
 import com.kroma.studio.engine.BackgroundRemover
 import com.kroma.studio.engine.BitmapEditor
@@ -65,6 +71,10 @@ class MainActivity : ComponentActivity() {
                 var recentProjects by remember { mutableStateOf<List<SavedProject>>(emptyList()) }
                 var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
                 var showUpdateDialog by remember { mutableStateOf(false) }
+                var showSettingsDialog by remember { mutableStateOf(false) }
+                var apiKeyDraft by remember { mutableStateOf(PicsartApiClient.getApiKey(context)) }
+                var aiPromptDraft by remember { mutableStateOf("cinematic mountain sunset portrait, 35mm film") }
+                var apiStatus by remember { mutableStateOf("") }
 
                 fun refreshRecent() {
                     recentProjects = MediaStorage.listRecentProjects(context)
@@ -135,6 +145,11 @@ class MainActivity : ComponentActivity() {
                                     Toast.makeText(context, "You're on the latest version (v${BuildConfig.VERSION_NAME})", Toast.LENGTH_SHORT).show()
                                 }
                             }
+                        },
+                        onOpenSettings = {
+                            apiKeyDraft = PicsartApiClient.getApiKey(context)
+                            apiStatus = if (apiKeyDraft.isNotEmpty()) "API key saved locally" else "No API key (offline tools active)"
+                            showSettingsDialog = true
                         },
                         onEditPhoto = {
                             pendingTab = EditorTab.ADJUST
@@ -258,6 +273,94 @@ class MainActivity : ComponentActivity() {
                                 }
                             ) {
                                 Text("Later", color = Color(0xFF6B7280))
+                            }
+                        }
+                    )
+                }
+
+                // Settings & Optional Picsart Creative API Dialog (matches PicsArt/picsart-creative-apis-java-sdk)
+                if (showSettingsDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showSettingsDialog = false },
+                        containerColor = Color.White,
+                        title = {
+                            Text("Settings & Picsart Cloud AI", fontWeight = FontWeight.Bold, color = KromaColors.Ink)
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    "All core editing & ML Kit BG removal run 100% offline. Optionally add your own Picsart API key to enable cloud Remove BG, Upscale 2×, Face Enhance & Text-to-Image.",
+                                    color = Color(0xFF4B5563),
+                                    fontSize = 12.sp
+                                )
+                                OutlinedTextField(
+                                    value = apiKeyDraft,
+                                    onValueChange = { apiKeyDraft = it },
+                                    singleLine = true,
+                                    label = { Text("X-Picsart-API-Key (optional)") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            PicsartApiClient.setApiKey(context, apiKeyDraft)
+                                            apiStatus = if (apiKeyDraft.isBlank()) "Cleared API key" else "Saved API key!"
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = KromaColors.Accent),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Save Key", fontSize = 12.sp) }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val key = apiKeyDraft.trim()
+                                            if (key.isEmpty()) {
+                                                apiStatus = "Enter a key first"
+                                            } else {
+                                                apiStatus = "Checking credits..."
+                                                scope.launch {
+                                                    PicsartApiClient.getBalance(key)
+                                                        .onSuccess { apiStatus = "Connected! Credits: $it" }
+                                                        .onFailure { apiStatus = it.message ?: "Check failed" }
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Check", fontSize = 12.sp) }
+                                }
+                                if (apiKeyDraft.isNotBlank()) {
+                                    OutlinedTextField(
+                                        value = aiPromptDraft,
+                                        onValueChange = { aiPromptDraft = it },
+                                        label = { Text("AI Text-to-Image Prompt") },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val key = apiKeyDraft.trim()
+                                            PicsartApiClient.setApiKey(context, key)
+                                            apiStatus = "Generating image..."
+                                            scope.launch {
+                                                PicsartApiClient.textToImage(key, aiPromptDraft)
+                                                    .onSuccess { bmp ->
+                                                        showSettingsDialog = false
+                                                        activeBitmap = bmp
+                                                        initialTab = EditorTab.FILTERS
+                                                        screen = AppScreen.PHOTO_EDITOR
+                                                    }
+                                                    .onFailure { apiStatus = it.message ?: "Generation failed" }
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF111827)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Generate & Open in Editor", fontSize = 12.sp) }
+                                }
+                                if (apiStatus.isNotBlank()) {
+                                    Text(apiStatus, color = Color(0xFF059669), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showSettingsDialog = false }) {
+                                Text("Close", color = KromaColors.Ink)
                             }
                         }
                     )

@@ -383,7 +383,7 @@ object BackgroundRemover {
     suspend fun loadBitmapFromUri(
         context: Context,
         uri: Uri,
-        maxDimension: Int = 1440
+        maxDimension: Int = 1120
     ): Bitmap? = withContext(Dispatchers.IO) {
         try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -395,7 +395,7 @@ object BackgroundRemover {
             if (rawW <= 0 || rawH <= 0) return@withContext null
 
             var sample = 1
-            while (max(rawW, rawH) / sample > maxDimension) {
+            while (max(rawW, rawH) / sample > maxDimension * 2) {
                 sample *= 2
             }
 
@@ -423,12 +423,27 @@ object BackgroundRemover {
 
             val oriented = if (abs(rotation) > 0.1f) {
                 val m = Matrix().apply { postRotate(rotation) }
-                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+                val r = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+                if (r != decoded) decoded.recycle()
+                r
             } else decoded
 
-            if (oriented.config != Bitmap.Config.ARGB_8888) {
-                oriented.copy(Bitmap.Config.ARGB_8888, false)
+            // Strictly cap final working bitmap dimensions to prevent OOM on 12MP–108MP phone cameras!
+            val curMax = max(oriented.width, oriented.height)
+            val sized = if (curMax > maxDimension) {
+                val scale = maxDimension.toFloat() / curMax.toFloat()
+                val nw = (oriented.width * scale).toInt().coerceAtLeast(1)
+                val nh = (oriented.height * scale).toInt().coerceAtLeast(1)
+                val sc = Bitmap.createScaledBitmap(oriented, nw, nh, true)
+                if (sc != oriented) oriented.recycle()
+                sc
             } else oriented
+
+            if (sized.config != Bitmap.Config.ARGB_8888) {
+                val c = sized.copy(Bitmap.Config.ARGB_8888, false)
+                sized.recycle()
+                c
+            } else sized
         } catch (_: Exception) {
             null
         }

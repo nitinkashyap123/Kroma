@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -65,6 +66,7 @@ fun HomeScreen(
     currentVersion: String,
     onUpdateClick: (AppUpdateInfo) -> Unit,
     onCheckForUpdate: () -> Unit,
+    onOpenSettings: () -> Unit,
     onEditPhoto: () -> Unit,
     onEditVideo: () -> Unit,
     onMakeCollage: () -> Unit,
@@ -133,15 +135,33 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
-        // Exact clean headline matching the uploaded reference photo
-        Text(
-            text = "What would you like to create?",
-            color = KromaColors.Ink,
-            fontSize = 21.sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-            letterSpacing = (-0.3).sp
-        )
+        // Exact clean headline matching the uploaded reference photo (+ subtle settings icon)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "What would you like to create?",
+                color = KromaColors.Ink,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                letterSpacing = (-0.3).sp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 36.dp)
+            )
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = "Settings & Picsart API",
+                    tint = Color(0xFF4B5563),
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(26.dp))
 

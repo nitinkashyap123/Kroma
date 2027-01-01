@@ -142,19 +142,21 @@ fun VideoEditorScreen(
         player.playbackParameters = PlaybackParameters(speed)
     }
 
-    // Poll duration & enforce trim preview loop
+    // Smooth duration & trim loop guard (does NOT stutter normal playback)
     LaunchedEffect(videoUri, trimRange) {
         while (true) {
             val d = player.duration
             if (d > 0L) {
                 durationMs = d
-                val startMs = (trimRange.start * d).toLong()
-                val endMs = (trimRange.endInclusive * d).toLong()
-                if (player.currentPosition > endMs || player.currentPosition < startMs - 250) {
-                    player.seekTo(startMs)
+                if (player.isPlaying) {
+                    val startMs = (trimRange.start * d).toLong()
+                    val endMs = (trimRange.endInclusive * d).toLong()
+                    if (endMs > startMs + 500L && (player.currentPosition > endMs || player.currentPosition < startMs - 600L)) {
+                        player.seekTo(startMs)
+                    }
                 }
             }
-            delay(180)
+            delay(350)
         }
     }
 

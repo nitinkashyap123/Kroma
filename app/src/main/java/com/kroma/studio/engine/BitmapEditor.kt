@@ -3,6 +3,8 @@ package com.kroma.studio.engine
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -69,132 +71,141 @@ object BitmapEditor {
             val adj = mergeFilter(rawAdj)
             val w = source.width
             val h = source.height
-            var work = source.copy(Bitmap.Config.ARGB_8888, true)
+            var work = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+
+            // FAST PATH: Hardware-friendly ColorMatrix pass for Brightness, Exposure, Contrast,
+            // Saturation, Warmth, Tint, Hue, and Fade (instant even on large photos!)
+            val cm = ColorMatrix()
+
+            if (adj.exposure != 0f || adj.brightness != 0f || adj.contrast != 0f || adj.warmth != 0f || adj.tint != 0f || adj.fade != 0f) {
+                val expMul = 2.0.pow((adj.exposure / 55.0)).toFloat()
+                val cVal = adj.contrast.coerceIn(-100f, 100f)
+                val cScale = (259f * (cVal * 1.15f + 255f)) / (255f * (259f - cVal * 1.15f))
+                val fadeAmt = (adj.fade / 100f).coerceIn(0f, 1f)
+                val fScale = 1f - fadeAmt * 0.24f
+                val fOffset = fadeAmt * 40f
+
+                val totalScale = expMul * cScale * fScale
+                val brightOff = (adj.brightness * 1.45f) + (128f * (1f - cScale)) * fScale + fOffset
+                val rOff = brightOff + adj.warmth * 0.65f + adj.tint * 0.3f
+                val gOff = brightOff - adj.tint * 0.5f
+                val bOff = brightOff - adj.warmth * 0.65f + adj.tint * 0.3f
+
+                val m = ColorMatrix(
+                    floatArrayOf(
+                        totalScale, 0f, 0f, 0f, rOff,
+                        0f, totalScale, 0f, 0f, gOff,
+                        0f, 0f, totalScale, 0f, bOff,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+                cm.postConcat(m)
+            }
+
+            if (adj.saturation != 0f) {
+                val sat = (1f + adj.saturation / 100f).coerceIn(0f, 3f)
+                val sm = ColorMatrix().apply { setSaturation(sat) }
+                cm.postConcat(sm)
+            }
+
+            if (kotlin.math.abs(adj.hue) > 0.5f) {
+                val rad = Math.toRadians(adj.hue.toDouble())
+                val cs = cos(rad).toFloat()
+                val sn = sin(rad).toFloat()
+                val hm = ColorMatrix(
+                    floatArrayOf(
+                        0.213f + cs * 0.787f - sn * 0.213f, 0.715f - cs * 0.715f - sn * 0.715f, 0.072f - cs * 0.072f + sn * 0.928f, 0f, 0f,
+                        0.213f - cs * 0.213f + sn * 0.143f, 0.715f + cs * 0.285f + sn * 0.14f, 0.072f - cs * 0.072f - sn * 0.283f, 0f, 0f,
+                        0.213f - cs * 0.213f - sn * 0.787f, 0.715f - cs * 0.715f + sn * 0.715f, 0.072f + cs * 0.928f + sn * 0.072f, 0f, 0f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+                cm.postConcat(hm)
+            }
+
+            Canvas(work).drawBitmap(
+                source, 0f, 0f,
+                Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(cm) }
+            )
 
             if (adj.blur > 0.4f) {
                 work = fastBoxBlur(work, adj.blur.toInt().coerceIn(1, 18))
             }
 
-            val pixels = IntArray(w * h)
-            work.getPixels(pixels, 0, w, 0, 0, w, h)
+            // HEAVY PER-PIXEL PASS: only executed when strictly needed!
+            val needsPixelPass = adj.highlights != 0f || adj.shadows != 0f ||
+                adj.vibrance != 0f || adj.sharpen > 1f || adj.grain > 0f
 
-            val bright = adj.brightness * 1.45f
-            val expMul = 2.0.pow((adj.exposure / 55.0)).toFloat()
-            val cVal = adj.contrast.coerceIn(-100f, 100f)
-            val contrastFactor = (259f * (cVal * 1.2f + 255f)) / (255f * (259f - cVal * 1.2f))
-            val satMul = (1f + adj.saturation / 100f).coerceIn(0f, 3f)
-            val vib = adj.vibrance / 100f
-            val hi = adj.highlights / 100f
-            val sh = adj.shadows / 100f
-            val tempR = adj.warmth * 0.68f
-            val tempB = -adj.warmth * 0.68f
-            val tintG = -adj.tint * 0.55f
-            val tintRB = adj.tint * 0.3f
-            val fadeAmt = (adj.fade / 100f).coerceIn(0f, 1f)
-            val grainAmt = (adj.grain / 100f).coerceIn(0f, 1f) * 32f
+            if (needsPixelPass) {
+                val pixels = IntArray(w * h)
+                work.getPixels(pixels, 0, w, 0, 0, w, h)
+                val hi = adj.highlights / 100f
+                val sh = adj.shadows / 100f
+                val vib = adj.vibrance / 100f
+                val grainAmt = (adj.grain / 100f).coerceIn(0f, 1f) * 32f
+                val rng = Random(42)
 
-            val useHue = kotlin.math.abs(adj.hue) > 0.5f
-            val rad = Math.toRadians(adj.hue.toDouble())
-            val cs = cos(rad).toFloat()
-            val sn = sin(rad).toFloat()
-            val hm0 = 0.213f + cs * 0.787f - sn * 0.213f
-            val hm1 = 0.715f - cs * 0.715f - sn * 0.715f
-            val hm2 = 0.072f - cs * 0.072f + sn * 0.928f
-            val hm3 = 0.213f - cs * 0.213f + sn * 0.143f
-            val hm4 = 0.715f + cs * 0.285f + sn * 0.14f
-            val hm5 = 0.072f - cs * 0.072f - sn * 0.283f
-            val hm6 = 0.213f - cs * 0.213f - sn * 0.787f
-            val hm7 = 0.715f - cs * 0.715f + sn * 0.715f
-            val hm8 = 0.072f + cs * 0.928f + sn * 0.072f
+                for (i in pixels.indices) {
+                    val px = pixels[i]
+                    val a = (px ushr 24) and 0xFF
+                    if (a == 0) continue
+                    var r = ((px shr 16) and 0xFF).toFloat()
+                    var g = ((px shr 8) and 0xFF).toFloat()
+                    var b = (px and 0xFF).toFloat()
 
-            val rng = Random(42)
-            for (i in pixels.indices) {
-                val px = pixels[i]
-                val a = (px ushr 24) and 0xFF
-                if (a == 0) continue
+                    if (hi != 0f || sh != 0f) {
+                        val lum = ((0.299f * r + 0.587f * g + 0.114f * b) / 255f).coerceIn(0f, 1f)
+                        val delta = hi * 68f * (lum * lum) + sh * 68f * ((1f - lum) * (1f - lum))
+                        r += delta; g += delta; b += delta
+                    }
 
-                var r = ((px shr 16) and 0xFF) * expMul + bright + tempR + tintRB
-                var g = ((px shr 8) and 0xFF) * expMul + bright + tintG
-                var b = (px and 0xFF) * expMul + bright + tempB + tintRB
+                    if (vib != 0f) {
+                        val gray = 0.299f * r + 0.587f * g + 0.114f * b
+                        val maxC = max(r, max(g, b))
+                        val minC = min(r, min(g, b))
+                        val curSat = if (maxC > 0f) (maxC - minC) / 255f else 0f
+                        val s = max(0f, 1f + vib * (1f - curSat))
+                        r = gray + (r - gray) * s
+                        g = gray + (g - gray) * s
+                        b = gray + (b - gray) * s
+                    }
 
-                if (hi != 0f || sh != 0f) {
-                    val lum = ((0.299f * r + 0.587f * g + 0.114f * b) / 255f).coerceIn(0f, 1f)
-                    val delta = hi * 68f * (lum * lum) + sh * 68f * ((1f - lum) * (1f - lum))
-                    r += delta
-                    g += delta
-                    b += delta
+                    if (grainAmt > 0f) {
+                        val n = (rng.nextFloat() - 0.5f) * grainAmt
+                        r += n; g += n; b += n
+                    }
+
+                    pixels[i] = (a shl 24) or
+                        (r.toInt().coerceIn(0, 255) shl 16) or
+                        (g.toInt().coerceIn(0, 255) shl 8) or
+                        b.toInt().coerceIn(0, 255)
                 }
 
-                if (cVal != 0f) {
-                    r = contrastFactor * (r - 128f) + 128f
-                    g = contrastFactor * (g - 128f) + 128f
-                    b = contrastFactor * (b - 128f) + 128f
-                }
-
-                if (useHue) {
-                    val nr = r * hm0 + g * hm1 + b * hm2
-                    val ng = r * hm3 + g * hm4 + b * hm5
-                    val nb = r * hm6 + g * hm7 + b * hm8
-                    r = nr; g = ng; b = nb
-                }
-
-                if (satMul != 1f || vib != 0f) {
-                    val gray = 0.299f * r + 0.587f * g + 0.114f * b
-                    val maxC = max(r, max(g, b))
-                    val minC = min(r, min(g, b))
-                    val curSat = if (maxC > 0f) (maxC - minC) / 255f else 0f
-                    val totalSat = max(0f, satMul + vib * (1f - curSat))
-                    r = gray + (r - gray) * totalSat
-                    g = gray + (g - gray) * totalSat
-                    b = gray + (b - gray) * totalSat
-                }
-
-                if (fadeAmt > 0f) {
-                    val floor = 44f * fadeAmt
-                    val ceil = 255f - 18f * fadeAmt
-                    r = floor + (r / 255f) * (ceil - floor)
-                    g = floor + (g / 255f) * (ceil - floor)
-                    b = floor + (b / 255f) * (ceil - floor)
-                }
-
-                if (grainAmt > 0f) {
-                    val n = (rng.nextFloat() - 0.5f) * grainAmt
-                    r += n; g += n; b += n
-                }
-
-                val ri = r.toInt().coerceIn(0, 255)
-                val gi = g.toInt().coerceIn(0, 255)
-                val bi = b.toInt().coerceIn(0, 255)
-                pixels[i] = (a shl 24) or (ri shl 16) or (gi shl 8) or bi
-            }
-
-            if (adj.sharpen > 1f) {
-                val amount = (adj.sharpen / 100f) * 1.4f
-                val copy = pixels.copyOf()
-                for (y in 1 until h - 1) {
-                    val row = y * w
-                    for (x in 1 until w - 1) {
-                        val idx = row + x
-                        val c = copy[idx]
-                        val a = (c ushr 24) and 0xFF
-                        if (a == 0) continue
-                        val cr = (c shr 16) and 0xFF
-                        val cg = (c shr 8) and 0xFF
-                        val cb = c and 0xFF
-                        val l = copy[idx - 1]; val r = copy[idx + 1]
-                        val u = copy[idx - w]; val d = copy[idx + w]
-                        val br = (((l shr 16) and 0xFF) + ((r shr 16) and 0xFF) + ((u shr 16) and 0xFF) + ((d shr 16) and 0xFF)) * 0.25f
-                        val bg = (((l shr 8) and 0xFF) + ((r shr 8) and 0xFF) + ((u shr 8) and 0xFF) + ((d shr 8) and 0xFF)) * 0.25f
-                        val bb = ((l and 0xFF) + (r and 0xFF) + (u and 0xFF) + (d and 0xFF)) * 0.25f
-                        val nr = (cr + (cr - br) * amount).toInt().coerceIn(0, 255)
-                        val ng = (cg + (cg - bg) * amount).toInt().coerceIn(0, 255)
-                        val nb = (cb + (cb - bb) * amount).toInt().coerceIn(0, 255)
-                        pixels[idx] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
+                if (adj.sharpen > 1f) {
+                    val amount = (adj.sharpen / 100f) * 1.35f
+                    val copy = pixels.copyOf()
+                    for (y in 1 until h - 1) {
+                        val row = y * w
+                        for (x in 1 until w - 1) {
+                            val idx = row + x
+                            val c = copy[idx]
+                            val a = (c ushr 24) and 0xFF
+                            if (a == 0) continue
+                            val cr = (c shr 16) and 0xFF; val cg = (c shr 8) and 0xFF; val cb = c and 0xFF
+                            val l = copy[idx - 1]; val r = copy[idx + 1]
+                            val u = copy[idx - w]; val d = copy[idx + w]
+                            val br = (((l shr 16) and 0xFF) + ((r shr 16) and 0xFF) + ((u shr 16) and 0xFF) + ((d shr 16) and 0xFF)) * 0.25f
+                            val bg = (((l shr 8) and 0xFF) + ((r shr 8) and 0xFF) + ((u shr 8) and 0xFF) + ((d shr 8) and 0xFF)) * 0.25f
+                            val bb = ((l and 0xFF) + (r and 0xFF) + (u and 0xFF) + (d and 0xFF)) * 0.25f
+                            val nr = (cr + (cr - br) * amount).toInt().coerceIn(0, 255)
+                            val ng = (cg + (cg - bg) * amount).toInt().coerceIn(0, 255)
+                            val nb = (cb + (cb - bb) * amount).toInt().coerceIn(0, 255)
+                            pixels[idx] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
+                        }
                     }
                 }
+                work.setPixels(pixels, 0, w, 0, 0, w, h)
             }
-
-            work.setPixels(pixels, 0, w, 0, 0, w, h)
 
             if (adj.vignette > 0f) {
                 val canvas = Canvas(work)
