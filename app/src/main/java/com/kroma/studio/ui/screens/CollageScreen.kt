@@ -9,6 +9,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -101,6 +102,7 @@ fun CollageScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    BackHandler { onBack() }
 
     var bitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var layout by remember { mutableStateOf(CollageLayout.GRID_4) }

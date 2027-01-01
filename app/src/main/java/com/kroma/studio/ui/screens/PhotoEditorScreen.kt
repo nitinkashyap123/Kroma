@@ -2,6 +2,7 @@ package com.kroma.studio.ui.screens
 
 import android.graphics.Bitmap
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,6 +11,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -82,11 +87,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -174,9 +181,14 @@ fun PhotoEditorScreen(
     var bgColor by remember { mutableIntStateOf(android.graphics.Color.WHITE) }
     var bgGrad by remember { mutableStateOf(PRESET_GRADIENTS[0]) }
     var bgImage by remember { mutableStateOf<Bitmap?>(null) }
-    var cutoutTool by remember { mutableStateOf("ai") } // ai | wand | erase | restore
-    var wandTolerance by remember { mutableFloatStateOf(40f) }
+    var cutoutTool by remember { mutableStateOf("ai") } // ai | wand | wand-global | erase | restore
+    var wandTolerance by remember { mutableFloatStateOf(38f) }
     var cutoutBrushSize by remember { mutableFloatStateOf(0.08f) }
+
+    // Canvas pinch-zoom & pan state
+    var canvasZoom by remember { mutableFloatStateOf(1f) }
+    var canvasPanX by remember { mutableFloatStateOf(0f) }
+    var canvasPanY by remember { mutableFloatStateOf(0f) }
 
     // Retouch
     var retouchMode by remember { mutableStateOf("smooth") } // smooth | brighten
@@ -204,6 +216,18 @@ fun PhotoEditorScreen(
     var showExportDialog by remember { mutableStateOf(false) }
     var canvasBoxSize by remember { mutableStateOf(IntSize.Zero) }
     var filterThumbs by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
+
+    // System back button returns to Home (instead of closing the whole app!)
+    BackHandler {
+        when {
+            showExportDialog -> showExportDialog = false
+            cropMode -> cropMode = false
+            canvasZoom > 1.05f -> {
+                canvasZoom = 1f; canvasPanX = 0f; canvasPanY = 0f
+            }
+            else -> onBack()
+        }
+    }
 
     val bgImagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -269,18 +293,23 @@ fun PhotoEditorScreen(
         renderedBitmap = comp
     }
 
-    // Map canvas box touch coordinate into normalized image coordinate (0..1)
+    // Map canvas box touch coordinate (accounting for active Zoom & Pan!) into normalized image coordinate (0..1)
     fun mapTouchToImageNorm(offset: Offset, bmpW: Int, bmpH: Int): Pair<Float, Float>? {
         val cw = canvasBoxSize.width.toFloat()
         val ch = canvasBoxSize.height.toFloat()
         if (cw <= 0f || ch <= 0f || bmpW <= 0 || bmpH <= 0) return null
+        // Undo graphicsLayer transform (centered pivot)
+        val cx = cw / 2f
+        val cy = ch / 2f
+        val unX = (offset.x - cx - canvasPanX) / canvasZoom + cx
+        val unY = (offset.y - cy - canvasPanY) / canvasZoom + cy
         val scale = min(cw / bmpW, ch / bmpH)
         val dispW = bmpW * scale
         val dispH = bmpH * scale
         val left = (cw - dispW) / 2f
         val top = (ch - dispH) / 2f
-        val nx = ((offset.x - left) / dispW).coerceIn(0f, 1f)
-        val ny = ((offset.y - top) / dispH).coerceIn(0f, 1f)
+        val nx = ((unX - left) / dispW).coerceIn(0f, 1f)
+        val ny = ((unY - top) / dispH).coerceIn(0f, 1f)
         return nx to ny
     }
 
@@ -386,13 +415,46 @@ fun PhotoEditorScreen(
             }
         }
 
-        // Center Interactive Photo Canvas
+        // Center Interactive Photo Canvas (supports 2-finger pinch zoom & pan in EVERY mode!)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(8.dp)
-                .onSizeChanged { canvasBoxSize = it },
+                .clipToBounds()
+                .onSizeChanged { canvasBoxSize = it }
+                .pointerInput(activeTab, cutoutTool) {
+                    // Always allow 2-finger pinch-to-zoom & pan in every tab!
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pointerCount = event.changes.count { it.pressed }
+                            val isViewTab = activeTab == EditorTab.TOOLS ||
+                                activeTab == EditorTab.ADJUST ||
+                                activeTab == EditorTab.FILTERS ||
+                                activeTab == EditorTab.BACKGROUND ||
+                                activeTab == EditorTab.LAYERS ||
+                                (activeTab == EditorTab.REMOVE_BG && cutoutTool == "ai")
+
+                            if (pointerCount >= 2 || (isViewTab && canvasZoom > 1.02f)) {
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                if (zoomChange != 1f || (pointerCount >= 2 && (panChange.x != 0f || panChange.y != 0f)) || (isViewTab && canvasZoom > 1.02f)) {
+                                    val newZoom = (canvasZoom * zoomChange).coerceIn(1f, 5f)
+                                    val maxPanX = (size.width * (newZoom - 1f)) / 2f
+                                    val maxPanY = (size.height * (newZoom - 1f)) / 2f
+                                    canvasZoom = newZoom
+                                    canvasPanX = (canvasPanX + panChange.x).coerceIn(-maxPanX, maxPanX)
+                                    canvasPanY = (canvasPanY + panChange.y).coerceIn(-maxPanY, maxPanY)
+                                    if (pointerCount >= 2 || isViewTab) {
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                },
             contentAlignment = Alignment.Center
         ) {
             val dispBmp = if (showOriginal) untouchedOriginal else renderedBitmap
@@ -417,17 +479,29 @@ fun PhotoEditorScreen(
             if (dispBmp != null) {
                 val activeGestureModifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(activeTab, cutoutTool, wandTolerance, cutoutBrushSize, retouchMode, retouchStrength, drawMode, drawColor, drawWidth, selectedOverlayId, baseBitmap) {
-                        if (activeTab == EditorTab.REMOVE_BG && cutoutTool == "wand") {
+                    .graphicsLayer {
+                        scaleX = canvasZoom
+                        scaleY = canvasZoom
+                        translationX = canvasPanX
+                        translationY = canvasPanY
+                    }
+                    .pointerInput(activeTab, cutoutTool, wandTolerance, cutoutBrushSize, retouchMode, retouchStrength, drawMode, drawColor, drawWidth, selectedOverlayId, baseBitmap, canvasZoom, canvasPanX, canvasPanY) {
+                        if (activeTab == EditorTab.REMOVE_BG && (cutoutTool == "wand" || cutoutTool == "wand-global")) {
                             detectTapGestures { offset ->
                                 val pt = mapTouchToImageNorm(offset, baseBitmap.width, baseBitmap.height)
                                     ?: return@detectTapGestures
                                 busyMessage = "Removing tapped color..."
                                 scope.launch {
                                     pushUndo(baseBitmap)
-                                    baseBitmap = BackgroundRemover.removeColorAt(
-                                        baseBitmap, pt.first, pt.second, wandTolerance.toInt()
-                                    )
+                                    baseBitmap = if (cutoutTool == "wand") {
+                                        BackgroundRemover.removeColorConnectedAt(
+                                            baseBitmap, pt.first, pt.second, wandTolerance.toInt()
+                                        )
+                                    } else {
+                                        BackgroundRemover.removeColorGlobalAt(
+                                            baseBitmap, pt.first, pt.second, wandTolerance.toInt()
+                                        )
+                                    }
                                     if (bgMode == BgMode.NONE) bgMode = BgMode.TRANSPARENT
                                     busyMessage = null
                                 }
@@ -436,6 +510,7 @@ fun PhotoEditorScreen(
                             detectDragGestures(
                                 onDragStart = { pushUndo(baseBitmap) },
                                 onDrag = { change, _ ->
+                                    if (canvasZoom > 1.01f && !change.pressed) return@detectDragGestures
                                     change.consume()
                                     val pt = mapTouchToImageNorm(change.position, baseBitmap.width, baseBitmap.height)
                                         ?: return@detectDragGestures
@@ -444,7 +519,7 @@ fun PhotoEditorScreen(
                                         original = untouchedOriginal,
                                         normX = pt.first,
                                         normY = pt.second,
-                                        radiusNorm = cutoutBrushSize,
+                                        radiusNorm = cutoutBrushSize / canvasZoom,
                                         restore = (cutoutTool == "restore")
                                     )
                                     if (bgMode == BgMode.NONE && cutoutTool == "erase") {
@@ -465,7 +540,7 @@ fun PhotoEditorScreen(
                                             src = baseBitmap,
                                             normX = pt.first,
                                             normY = pt.second,
-                                            radiusNorm = 0.085f,
+                                            radiusNorm = 0.085f / canvasZoom,
                                             softenStrength = if (retouchMode == "smooth") retouchStrength else 0.25f,
                                             brighten = if (retouchMode == "brighten") 28f * retouchStrength else 0f
                                         )
@@ -482,7 +557,7 @@ fun PhotoEditorScreen(
                                             DrawStroke(
                                                 points = currentPts.toList(),
                                                 color = drawColor,
-                                                widthDp = drawWidth,
+                                                widthDp = drawWidth / canvasZoom,
                                                 alpha = if (drawMode == "highlight") 0.42f else 1f,
                                                 isNeon = drawMode == "neon",
                                                 isEraser = drawMode == "eraser"
@@ -506,8 +581,8 @@ fun PhotoEditorScreen(
                                 val idx = overlays.indexOfFirst { it.id == selectedOverlayId }
                                 if (idx >= 0) {
                                     val it = overlays[idx]
-                                    val dx = dragAmount.x / maxOf(1f, canvasBoxSize.width.toFloat())
-                                    val dy = dragAmount.y / maxOf(1f, canvasBoxSize.height.toFloat())
+                                    val dx = dragAmount.x / (maxOf(1f, canvasBoxSize.width.toFloat()) * canvasZoom)
+                                    val dy = dragAmount.y / (maxOf(1f, canvasBoxSize.height.toFloat()) * canvasZoom)
                                     overlays[idx] = it.copy(
                                         xFraction = (it.xFraction + dx).coerceIn(0.05f, 0.95f),
                                         yFraction = (it.yFraction + dy).coerceIn(0.05f, 0.95f)
@@ -551,6 +626,52 @@ fun PhotoEditorScreen(
                         drawLine(Color.White.copy(alpha = 0.55f), Offset(left + tw * i, top), Offset(left + tw * i, bottom), 1.dp.toPx())
                         drawLine(Color.White.copy(alpha = 0.55f), Offset(left, top + th * i), Offset(right, top + th * i), 1.dp.toPx())
                     }
+                }
+            }
+
+            // Zoom indicator & quick reset pill (top right of canvas)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (canvasZoom > 1.05f) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.clickable {
+                            canvasZoom = 1f; canvasPanX = 0f; canvasPanY = 0f
+                        }
+                    ) {
+                        Text(
+                            "${"%.1f".format(canvasZoom)}×  Reset",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.clickable {
+                        if (canvasZoom < 2.2f) {
+                            canvasZoom = 2.5f
+                        } else {
+                            canvasZoom = 1f; canvasPanX = 0f; canvasPanY = 0f
+                        }
+                    }
+                ) {
+                    Text(
+                        if (canvasZoom < 2.2f) "Zoom +" else "1×",
+                        color = KromaColors.AccentAlt,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
                 }
             }
 
@@ -820,13 +941,14 @@ fun PhotoEditorScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
                                 onClick = {
-                                    busyMessage = "AI Removing Background (Offline)..."
+                                    busyMessage = "AI Removing Background..."
                                     scope.launch {
                                         pushUndo(baseBitmap)
-                                        baseBitmap = BackgroundRemover.removeBackgroundML(baseBitmap)
-                                        if (bgMode == BgMode.NONE) bgMode = BgMode.TRANSPARENT
+                                        val result = BackgroundRemover.removeBackgroundSmart(baseBitmap)
+                                        baseBitmap = result.bitmap
+                                        bgMode = BgMode.TRANSPARENT
                                         busyMessage = null
-                                        Toast.makeText(context, "Background removed! Pick a BG or save PNG", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "${result.method} applied!", Toast.LENGTH_SHORT).show()
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = KromaColors.CardBackgrounds),
@@ -841,8 +963,9 @@ fun PhotoEditorScreen(
                                     scope.launch {
                                         pushUndo(baseBitmap)
                                         baseBitmap = BackgroundRemover.removeBackgroundByColorCorners(baseBitmap, wandTolerance.toInt())
-                                        if (bgMode == BgMode.NONE) bgMode = BgMode.TRANSPARENT
+                                        bgMode = BgMode.TRANSPARENT
                                         busyMessage = null
+                                        Toast.makeText(context, "Removed edge background!", Toast.LENGTH_SHORT).show()
                                     }
                                 },
                                 shape = RoundedCornerShape(10.dp),
@@ -853,6 +976,7 @@ fun PhotoEditorScreen(
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             item { FilterChipBox("Magic Tap", cutoutTool == "wand") { cutoutTool = "wand" } }
+                            item { FilterChipBox("Color All", cutoutTool == "wand-global") { cutoutTool = "wand-global" } }
                             item { FilterChipBox("Erase Brush", cutoutTool == "erase") { cutoutTool = "erase" } }
                             item { FilterChipBox("Restore", cutoutTool == "restore") { cutoutTool = "restore" } }
                             item {
@@ -863,8 +987,15 @@ fun PhotoEditorScreen(
                                 }
                             }
                         }
-                        if (cutoutTool == "wand") {
-                            Text("Tap any background color on the photo • Tolerance: ${wandTolerance.toInt()}", color = KromaColors.Muted, fontSize = 11.sp)
+                        if (cutoutTool == "wand" || cutoutTool == "wand-global") {
+                            Text(
+                                if (cutoutTool == "wand")
+                                    "Tap background region to erase (connected) • Tolerance: ${wandTolerance.toInt()}"
+                                else
+                                    "Tap any color to remove everywhere • Tolerance: ${wandTolerance.toInt()}",
+                                color = KromaColors.Muted,
+                                fontSize = 11.sp
+                            )
                             Slider(
                                 value = wandTolerance,
                                 onValueChange = { wandTolerance = it },
@@ -872,7 +1003,7 @@ fun PhotoEditorScreen(
                                 colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = KromaColors.CardBackgrounds)
                             )
                         } else if (cutoutTool == "erase" || cutoutTool == "restore") {
-                            Text("Drag finger on photo to ${cutoutTool} • Brush size", color = KromaColors.Muted, fontSize = 11.sp)
+                            Text("Pinch to zoom in • Drag finger to ${cutoutTool}", color = KromaColors.Muted, fontSize = 11.sp)
                             Slider(
                                 value = cutoutBrushSize,
                                 onValueChange = { cutoutBrushSize = it },

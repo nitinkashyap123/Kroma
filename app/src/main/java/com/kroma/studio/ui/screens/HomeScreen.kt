@@ -54,12 +54,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kroma.studio.data.AppUpdateInfo
 import com.kroma.studio.model.SavedProject
 import com.kroma.studio.ui.theme.KromaColors
 
 @Composable
 fun HomeScreen(
     recentProjects: List<SavedProject>,
+    availableUpdate: AppUpdateInfo?,
+    currentVersion: String,
+    onUpdateClick: (AppUpdateInfo) -> Unit,
+    onCheckForUpdate: () -> Unit,
     onEditPhoto: () -> Unit,
     onEditVideo: () -> Unit,
     onMakeCollage: () -> Unit,
@@ -80,7 +85,53 @@ fun HomeScreen(
             .padding(horizontal = 22.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Show subtle update pill banner ONLY when a newer GitHub Release exists
+        if (availableUpdate != null) {
+            Surface(
+                color = Color(0xFF111827),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onUpdateClick(availableUpdate) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Update available: ${availableUpdate.tagName}",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Tap to download the latest APK",
+                            color = Color(0xFF9CA3AF),
+                            fontSize = 11.sp
+                        )
+                    }
+                    Surface(
+                        color = KromaColors.CardBackgrounds,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "UPDATE",
+                            color = KromaColors.Ink,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        } else {
+            Spacer(modifier = Modifier.height(4.dp))
+        }
 
         // Exact clean headline matching the uploaded reference photo
         Text(
@@ -291,6 +342,15 @@ fun HomeScreen(
         }
 
         Spacer(modifier = Modifier.height(18.dp))
+
+        Text(
+            text = "Kroma v$currentVersion • Tap to check for updates",
+            color = Color(0xFF9CA3AF),
+            fontSize = 11.sp,
+            modifier = Modifier
+                .clickable(onClick = onCheckForUpdate)
+                .padding(vertical = 4.dp)
+        )
     }
 }
 

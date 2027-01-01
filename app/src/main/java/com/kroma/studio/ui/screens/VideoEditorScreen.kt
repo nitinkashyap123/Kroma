@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -97,6 +98,7 @@ fun VideoEditorScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    BackHandler { onBack() }
 
     var videoUri by remember { mutableStateOf(initialUri) }
     var durationMs by remember { mutableLongStateOf(10_000L) }
