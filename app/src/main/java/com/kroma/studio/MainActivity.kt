@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
                 ) { uri ->
                     if (uri != null) {
                         scope.launch {
-                            val bmp = BackgroundRemover.loadBitmapFromUri(context, uri, 1440)
+                            val bmp = BackgroundRemover.loadBitmapFromUri(context, uri, 2048)
                             if (bmp != null) {
                                 activeBitmap = bmp
                                 initialTab = pendingTab

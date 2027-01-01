@@ -12,8 +12,8 @@ android {
         applicationId = "com.kroma.studio"
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "3.0.0"
+        versionCode = 5
+        versionName = "3.1.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -75,7 +75,10 @@ dependencies {
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // On-device, offline AI Background Remover (Google ML Kit Selfie Segmentation — bundled model)
+    // On-device AI Background Removal:
+    // 1) ML Kit Subject Segmentation (removes ANY subject: people, pets, cars, products, objects!)
+    implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+    // 2) Bundled offline ML Kit Selfie Segmentation (instant offline fallback with zero download)
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
 
     // Native local Video Editor & Hardware-Accelerated MP4 Export (AndroidX Media3)
